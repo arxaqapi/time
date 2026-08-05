@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>August</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=IBM+Plex+Mono:wght@400;500&display=swap"
+    rel="stylesheet">
+  <style>
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #0B0B0C
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh
+    }
+
+    body.idle {
+      cursor: none
+    }
+
+    #hint {
+      position: fixed;
+      left: 50%;
+      bottom: 26px;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 18px;
+      padding: 9px 16px;
+      border-radius: 999px;
+      font: 500 11px/1 "IBM Plex Mono", ui-monospace, monospace;
+      letter-spacing: .12em;
+      color: rgba(255, 255, 255, .62);
+      background: rgba(255, 255, 255, .06);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      opacity: 0;
+      transition: opacity .45s ease;
+      pointer-events: none;
+      white-space: nowrap
+    }
+
+    #hint.show {
+      opacity: 1
+    }
+
+    #hint b {
+      font-weight: 500;
+      color: rgba(255, 255, 255, .95)
+    }
+
+    @media (prefers-reduced-motion:reduce) {
+      #hint {
+        transition: none
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="c"></canvas>
+  <div id="hint">
+    <span><b>V</b> VIEW</span><span><b>T</b> THEME</span><span><b>C</b> CAPTION</span><span><b>F</b> FULL SCREEN</span>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* ---------------------------------------------------------------- config */
+
+      const THEMES = [
+        {id: 'ink', bg: '#0B0B0C', dot: '#F2F2F0', today: '#FFB020'},
+        {id: 'slate', bg: '#12161B', dot: '#9FB2C4', today: '#7CE0C6'},
+        {id: 'moss', bg: '#101410', dot: '#CFE0C0', today: '#F2C14E'},
+        {id: 'plum', bg: '#150F1B', dot: '#D9CBE6', today: '#F06AA0'},
+        {id: 'mono', bg: '#000000', dot: '#FFFFFF', today: '#E63B2E'},
+        {id: 'paper', bg: '#F4F3EF', dot: '#14161A', today: '#D6402E'}
+      ];
+      const VIEWS = ['days', 'months', 'weeks'];
+      const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const MSHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+      const Q = new URLSearchParams(location.search);
+      const num = (k, def, lo, hi) => {
+        if (!Q.has(k)) return def;
+        const v = Number(Q.get(k));
+        return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
+      };
+      const flag = (k, def) => Q.has(k) ? !['0', 'false', 'no', 'off'].includes(Q.get(k).toLowerCase()) : def;
+      const hex = (k, def) => {const v = Q.get(k); return v && /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v) ? ('#' + v.replace('#', '')) : def;};
+
+      let themeIx = Math.max(0, THEMES.findIndex(t => t.id === (Q.get('theme') || 'ink')));
+      let viewIx = Math.max(0, VIEWS.indexOf(Q.get('view') || Q.get('mode') || 'days'));
+
+      const S = {
+        get view() {return VIEWS[viewIx];},
+        bg: null, dot: null, today: null,
+        shape: ['circle', 'square', 'diamond'].includes(Q.get('shape')) ? Q.get('shape') : 'circle',
+        future: ['dim', 'outline', 'hidden'].includes(Q.get('future')) ? Q.get('future') : 'dim',
+        dotScale: num('size', 62, 20, 95) / 100,
+        margin: num('margin', 5, 0, 25) / 100,
+        top: num('top', 0, 0, 40) / 100,
+        align: flag('align', true),
+        labels: flag('labels', true),
+        caption: flag('caption', true),
+        mondayStart: (Q.get('weekstart') || 'mon').toLowerCase() !== 'sun',
+        pulse: flag('pulse', true),
+        birth: /^\d{4}-\d{2}-\d{2}$/.test(Q.get('birth') || '') ? Q.get('birth') : '1995-06-15',
+        span: num('span', 90, 20, 120)
+      };
+      function applyTheme() {
+        const t = THEMES[themeIx];
+        S.bg = hex('bg', t.bg); S.dot = hex('dot', t.dot); S.today = hex('today', t.today);
+      }
+      applyTheme();
+
+      const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduceMotion) S.pulse = false;
+
+      /* ---------------------------------------------------------------- canvas */
+
+      const cv = document.getElementById('c');
+      const ctx = cv.getContext('2d');
+      let W = 0, H = 0;
+
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        W = Math.round(cv.clientWidth * dpr);
+        H = Math.round(cv.clientHeight * dpr);
+        cv.width = W; cv.height = H;
+        paint();
+      }
+
+      /* ---------------------------------------------------------------- helpers */
+
+      function rgba(h, a) {
+        let s = h.replace('#', '');
+        if (s.length === 3) s = s.split('').map(c => c + c).join('');
+        const v = parseInt(s, 16);
+        return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${a})`;
+      }
+      function roundRect(x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+      }
+      function dot(x, y, r, style, color) {
+        if (style === 'hidden') return;
+        const stroke = style === 'outline';
+        if (stroke) {ctx.strokeStyle = color; ctx.lineWidth = Math.max(1, r * 0.34);}
+        else ctx.fillStyle = color;
+        const rr = stroke ? r * 0.84 : r;
+        if (S.shape === 'square') roundRect(x - rr * 0.88, y - rr * 0.88, rr * 1.76, rr * 1.76, rr * 0.4);
+        else if (S.shape === 'diamond') {
+          const s = rr * 1.28; ctx.beginPath();
+          ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y); ctx.closePath();
+        } else {ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);}
+        stroke ? ctx.stroke() : ctx.fill();
+      }
+      function type(px, weight, family, track) {
+        ctx.font = `${weight} ${px}px ${family}`;
+        if ('letterSpacing' in ctx) ctx.letterSpacing = (track || 0) + 'px';
+      }
+      const DISPLAY = '"Bricolage Grotesque", system-ui, -apple-system, sans-serif';
+      const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+      const daysIn = (y, m) => new Date(y, m + 1, 0).getDate();
+      function firstCol(y, m) {
+        const wd = new Date(y, m, 1).getDay();
+        return S.mondayStart ? (wd + 6) % 7 : wd;
+      }
+      function bestGrid(box, cw, ch, options, gap) {
+        let best = null;
+        for (const [bc, br] of options) {
+          const tw = bc * cw + (bc - 1) * gap, th = br * ch + (br - 1) * gap;
+          const cell = Math.min(box.w / tw, box.h / th);
+          const area = tw * cell * th * cell;
+          if (!best || area > best.area) best = {bc, br, cell, tw, th, area};
+        }
+        return best;
+      }
+
+      /* ---------------------------------------------------------------- drawing */
+
+      let now = new Date();
+      let phase = 0;   // 0..1, drives the pulse on today
+
+      function paint() {
+        if (!W || !H) return;
+        const min = Math.min(W, H);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = S.bg; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+        const past = S.dot;
+        const soon = rgba(S.dot, S.future === 'dim' ? 0.18 : 0.5);
+        const soonStyle = S.future === 'hidden' ? 'hidden' : S.future === 'outline' ? 'outline' : 'fill';
+        const p = S.pulse ? Math.sin(phase * Math.PI * 2) : 0;
+        const glow = 1 + 0.05 * p;
+        const halo = {r: 1.85 + 0.30 * p, a: 0.13 + 0.05 * p};
+
+        const m = min * S.margin;
+        const box = {x: m, y: H * S.top + m, w: W - 2 * m, h: H - H * S.top - 2 * m};
+        if (box.w < 40 || box.h < 40) return;
+
+        const Y = now.getFullYear(), M = now.getMonth(), D = now.getDate();
+
+        if (S.view === 'days') paintMonth(box, Y, M, D, past, soon, soonStyle, glow, halo, min);
+        else if (S.view === 'months') paintYear(box, Y, M, D, past, soon, soonStyle, glow, min);
+        else paintWeeks(box, Y, M, D, past, soon, soonStyle, glow, min);
+
+        if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+      }
+
+      /* --- the month, the one this page is for --- */
+      const daysLeft = (n, D) => n - D === 0 ? 'Last day of the month'
+        : n - D === 1 ? '1 day left' : `${n - D} days left`;
+
+      function paintMonth(box, Y, M, D, past, soon, soonStyle, glow, halo, min) {
+        const n = daysIn(Y, M);
+        const off = S.align ? firstCol(Y, M) : 0;
+        const rows = Math.ceil((off + n) / 7);   // only the weeks this month actually uses
+        const headRows = S.labels ? 1.2 : 0;
+        const wide = box.w / box.h >= 1.25 && S.labels;
+
+        let cell, gx, gy;
+        if (wide) {
+          // A block of type on the left, the calendar flush right.
+          const gutter = box.w * 0.055;
+          const panelW = Math.min(box.w * 0.36, box.h * 0.95);
+          cell = Math.min((box.w - panelW - gutter) / 7, box.h / (rows + headRows));
+          const gw = 7 * cell, gh = (rows + headRows) * cell;
+          gx = box.x + box.w - gw;
+          gy = box.y + (box.h - gh) / 2;
+          drawPanel(box.x, panelW, gy + gh / 2, Y, M, D, n, cell, box.h);
+        } else {
+          const titleRows = S.labels ? 2.7 : 0;
+          const capH = S.caption ? min * 0.07 : 0;
+          const avail = box.h - capH;
+          cell = Math.min(box.w / 7, avail / (rows + headRows + titleRows));
+          const gw = 7 * cell, gh = (rows + headRows + titleRows) * cell;
+          gx = box.x + (box.w - gw) / 2;
+          gy = box.y + (avail - gh) / 2;
+          if (S.labels) {
+            let size = cell * 1.15;
+            type(size, 800, DISPLAY, -size * 0.03);
+            const fit = gw * 0.98 / ctx.measureText(MONTHS[M]).width;
+            if (fit < 1) {size *= fit; type(size, 800, DISPLAY, -size * 0.03);}
+            ctx.fillStyle = rgba(S.dot, .94);
+            ctx.fillText(MONTHS[M], gx + gw / 2, gy + cell * 0.95);
+            type(cell * 0.30, 500, MONO, cell * 0.14);
+            ctx.fillStyle = rgba(S.dot, .42);
+            ctx.fillText(String(Y), gx + gw / 2, gy + cell * 1.9);
+            gy += cell * titleRows;
+          }
+        }
+
+        if (S.labels) {
+          const wd = S.mondayStart ? ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] : ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+          type(cell * 0.26, 500, MONO, cell * 0.07);
+          for (let i = 0; i < 7; i++) {
+            const weekend = S.mondayStart ? i >= 5 : (i === 0 || i === 6);
+            ctx.fillStyle = rgba(S.dot, weekend ? .26 : .46);
+            ctx.fillText(wd[i], gx + i * cell + cell / 2, gy + cell * 0.5);
+          }
+          gy += cell * headRows;
+        }
+
+        const r = cell * S.dotScale / 2;
+        for (let d = 1; d <= n; d++) {
+          const i = off + d - 1;
+          const cx = gx + (i % 7) * cell + cell / 2;
+          const cy = gy + Math.floor(i / 7) * cell + cell / 2;
+          if (d === D) {
+            if (S.pulse) {
+              ctx.fillStyle = rgba(S.today, halo.a);
+              ctx.beginPath(); ctx.arc(cx, cy, r * halo.r, 0, Math.PI * 2); ctx.fill();
+            }
+            dot(cx, cy, r * 1.1 * glow, 'fill', S.today);
+          }
+          else if (d < D) dot(cx, cy, r, 'fill', past);
+          else dot(cx, cy, r, soonStyle, soon);
+        }
+        
+        // left bar on the monthly view - narrow displays
+        if (!wide && S.caption) {
+          type(min * 0.020, 500, MONO, min * 0.003);
+          ctx.fillStyle = rgba(S.dot, .48);
+          ctx.fillText(`${DAYS[new Date(Y, M, D).getDay()]} ${D}  ·  ${daysLeft(n, D)}`,
+            box.x + box.w / 2, box.y + box.h - min * 0.010);
+        }
+      }
+
+      // The left-hand block in the wide layout: the month name set to the width of
+      // the column, a rule the same width, and the date underneath.
+      function drawPanel(x, panelW, cy, Y, M, D, n, cell, boxH) {
+        const name = MONTHS[M];
+        ctx.textAlign = 'left';
+
+        type(100, 800, DISPLAY, -3);
+        let size = 100 * panelW / ctx.measureText(name).width;
+        size = Math.min(size, boxH * 0.34, cell * 3.0);
+        type(size, 800, DISPLAY, -size * 0.03);
+        const nameW = Math.min(panelW, ctx.measureText(name).width);
+
+        const capH = size * 0.72;
+        const meta = Math.max(size * 0.13, boxH * 0.021);
+        const gap1 = size * 0.24, gap2 = meta * 1.5;
+        const metaLines = S.caption ? 2 : 1;
+        const total = capH + gap1 + gap2 + metaLines * meta * 1.85;
+
+        let y = cy - total / 2;
+        ctx.fillStyle = rgba(S.dot, .95);
+        ctx.fillText(name, x, y + capH / 2);
+
+        y += capH + gap1;
+        ctx.strokeStyle = rgba(S.dot, .22);
+        ctx.lineWidth = Math.max(1, size * 0.010);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + nameW, y); ctx.stroke();
+
+        y += gap2;
+        type(meta, 500, MONO, meta * 0.13);
+        ctx.fillStyle = rgba(S.dot, .74);
+        // remove `.toUpperCase()`
+        ctx.fillText(`${DAYS[new Date(Y, M, D).getDay()]} ${D} · ${Y}`, x, y + meta * 0.9);
+        if (S.caption) {
+          ctx.fillStyle = rgba(S.dot, .40);
+          ctx.fillText(daysLeft(n, D), x, y + meta * 2.75);
+        }
+        ctx.textAlign = 'center';
+      }
+
+      /* --- the whole year --- */
+      function paintYear(box, Y, M, D, past, soon, soonStyle, glow, min) {
+        const capH = S.caption ? min * 0.06 : 0;
+        const b = {x: box.x, y: box.y, w: box.w, h: box.h - capH};
+        const rows = S.align ? 6 : 5;
+        const cellsH = rows + (S.labels ? 1.7 : 0);
+        const g = bestGrid(b, 7, cellsH, [[1, 12], [2, 6], [3, 4], [4, 3], [6, 2], [12, 1]], 1.9);
+        const cell = g.cell, r = cell * S.dotScale / 2;
+        const ox = b.x + (b.w - g.tw * cell) / 2, oy = b.y + (b.h - g.th * cell) / 2;
+
+        for (let mo = 0; mo < 12; mo++) {
+          const bx = ox + (mo % g.bc) * (7 + 1.9) * cell;
+          const by = oy + Math.floor(mo / g.bc) * (cellsH + 1.9) * cell;
+          let gy = by;
+          if (S.labels) {
+            type(cell * 0.86, 500, MONO, cell * 0.08);
+            ctx.textAlign = 'left';
+            ctx.fillStyle = mo === M ? S.today : rgba(S.dot, .7);
+            ctx.fillText(MSHORT[mo].toUpperCase(), bx + cell * 0.08, by + cell * 0.72);
+            ctx.textAlign = 'center';
+            gy = by + cell * 1.7;
+          }
+          const off = S.align ? firstCol(Y, mo) : 0;
+          const n = daysIn(Y, mo);
+          for (let d = 1; d <= n; d++) {
+            const i = off + d - 1;
+            const cx = bx + (i % 7) * cell + cell / 2, cy = gy + Math.floor(i / 7) * cell + cell / 2;
+            if (mo === M && d === D) dot(cx, cy, r * 1.16 * glow, 'fill', S.today);
+            else if (mo < M || (mo === M && d < D)) dot(cx, cy, r, 'fill', past);
+            else dot(cx, cy, r, soonStyle, soon);
+          }
+        }
+        if (S.caption) {
+          const total = ((Y % 4 === 0 && Y % 100 !== 0) || Y % 400 === 0) ? 366 : 365;
+          const gone = Math.round((new Date(Y, M, D) - new Date(Y, 0, 1)) / 864e5);
+          type(min * 0.022, 500, MONO, min * 0.003);
+          ctx.fillStyle = rgba(S.dot, .5);
+          ctx.fillText(`${Y}  ·  ${total - gone} days left`, box.x + box.w / 2, box.y + box.h - capH / 2);
+        }
+      }
+
+      /* --- a life in weeks --- */
+      function paintWeeks(box, Y, M, D, past, soon, soonStyle, glow, min) {
+        const capH = S.caption ? min * 0.06 : 0;
+        const b = {x: box.x, y: box.y, w: box.w, h: box.h - capH};
+        const [by, bm, bd] = S.birth.split('-').map(Number);
+        const birth = new Date(by, bm - 1, bd);
+        const totalWeeks = Math.round(S.span * 52.1775);
+        const lived = Math.max(0, Math.floor((new Date(Y, M, D) - birth) / (7 * 864e5)));
+
+        let best = null;
+        for (const cols of [13, 26, 52, 104]) {
+          const rows = Math.ceil(totalWeeks / cols);
+          const cell = Math.min(b.w / cols, b.h / rows);
+          const area = cols * cell * rows * cell;
+          if (!best || area > best.area) best = {cols, rows, cell, area};
+        }
+        const {cols, rows, cell} = best, r = cell * S.dotScale / 2;
+        const ox = b.x + (b.w - cols * cell) / 2, oy = b.y + (b.h - rows * cell) / 2;
+        for (let i = 0; i < totalWeeks; i++) {
+          const cx = ox + (i % cols) * cell + cell / 2, cy = oy + Math.floor(i / cols) * cell + cell / 2;
+          if (i === lived) dot(cx, cy, r * 1.4 * glow, 'fill', S.today);
+          else if (i < lived) dot(cx, cy, r, 'fill', past);
+          else dot(cx, cy, r, soonStyle, soon);
+        }
+        if (S.caption) {
+          let age = Y - by; if (M < bm - 1 || (M === bm - 1 && D < bd)) age--;
+          type(min * 0.022, 500, MONO, min * 0.003);
+          ctx.fillStyle = rgba(S.dot, .5);
+          ctx.fillText(`Age ${age}  ·  ${(totalWeeks - lived).toLocaleString('en-US')} weeks left`,
+            box.x + box.w / 2, box.y + box.h - capH / 2);
+        }
+      }
+
+      /* ------------------------------------------------------- staying current */
+
+      const dayKey = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      let key = dayKey(now);
+
+      function refresh() {
+        const d = new Date();
+        if (dayKey(d) !== key) {          // the date rolled over
+          key = dayKey(d);
+          now = d;
+          setTitle();
+          paint();
+        } else {
+          now = d;
+        }
+      }
+
+      // Fire just after local midnight, then line up the next one. Between those,
+      // a slow poll catches a sleeping laptop, a clock change, or a time zone move.
+      function scheduleMidnight() {
+        const d = new Date();
+        const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 2, 0);
+        setTimeout(() => {refresh(); scheduleMidnight();}, Math.max(1000, next - d));
+      }
+      scheduleMidnight();
+      setInterval(refresh, 15000);
+      document.addEventListener('visibilitychange', () => {if (!document.hidden) {refresh(); paint();} });
+      window.addEventListener('focus', refresh);
+
+      function setTitle() {
+        document.title = S.view === 'days' ? `${MONTHS[now.getMonth()]} ${now.getDate()}`
+          : S.view === 'months' ? String(now.getFullYear()) : 'Weeks';
+      }
+      setTitle();
+
+      /* ------------------------------------------------------------- animation */
+
+      let lastFrame = 0;
+      function frame(t) {
+        requestAnimationFrame(frame);
+        if (document.hidden) return;
+        if (!S.pulse) return;
+        if (t - lastFrame < 33) return;   // 30fps is plenty for a slow breath
+        lastFrame = t;
+        phase = (t / 5200) % 1;
+        paint();
+      }
+      requestAnimationFrame(frame);
+
+      /* ----------------------------------------------------------- interaction */
+
+      const hint = document.getElementById('hint');
+
+      // The chrome follows the palette, so the light theme stays readable.
+      function applyChrome() {
+        document.body.style.background = S.bg;
+        hint.style.color = rgba(S.dot, .60);
+        hint.style.background = rgba(S.dot, .08);
+        hint.querySelectorAll('b').forEach(b => b.style.color = rgba(S.dot, .95));
+      }
+      applyChrome();
+
+      let hideHint, hideCursor;
+      function wake() {
+        hint.classList.add('show');
+        document.body.classList.remove('idle');
+        clearTimeout(hideHint); clearTimeout(hideCursor);
+        hideHint = setTimeout(() => hint.classList.remove('show'), 2800);
+        hideCursor = setTimeout(() => document.body.classList.add('idle'), 3000);
+      }
+      window.addEventListener('mousemove', wake, {passive: true});
+      window.addEventListener('keydown', wake);
+      wake();
+
+      function setParam(k, v) {
+        const u = new URL(location.href);
+        u.searchParams.set(k, v);
+        history.replaceState(null, '', u);
+      }
+      addEventListener('keydown', e => {
+        const k = e.key.toLowerCase();
+        if (k === 'v') {viewIx = (viewIx + 1) % VIEWS.length; setParam('view', S.view); setTitle(); paint();}
+        else if (k === 't') {
+          themeIx = (themeIx + 1) % THEMES.length;['bg', 'dot', 'today'].forEach(p => {
+            const u = new URL(location.href); u.searchParams.delete(p); history.replaceState(null, '', u);
+          });
+          Q.delete('bg'); Q.delete('dot'); Q.delete('today');
+          applyTheme(); applyChrome(); setParam('theme', THEMES[themeIx].id); paint();
+        }
+        else if (k === 'c') {S.caption = !S.caption; setParam('caption', S.caption ? 1 : 0); paint();}
+        else if (k === 'p') {S.pulse = !S.pulse && !reduceMotion; setParam('pulse', S.pulse ? 1 : 0); paint();}
+        else if (k === 'f') {toggleFullscreen();}
+      });
+      function toggleFullscreen() {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen().catch(() => { });
+      }
+      addEventListener('dblclick', toggleFullscreen);
+
+      /* ------------------------------------------------------------------ boot */
+
+      addEventListener('resize', resize);
+      if (window.ResizeObserver) new ResizeObserver(resize).observe(cv);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(paint);
+      resize();
+    })();
+  </script>
+</body>
+
+</html>
